@@ -1,0 +1,103 @@
+# 全局配置。敏感信息（API Key）放在 .env，不放这里。
+
+dates:
+  stock_history_start: "2008-01-01"   # 个股行情起点（给特征留足回看期）
+  etf_history_start: "2004-01-01"     # ETF 起点（覆盖 2008 年危机）
+  # 数据集划分（见 PLAN.md 第 5 节）
+  train: ["2016-01-01", "2019-12-31"]      # 个股/新闻模型的训练期（新闻数据从 2015 年起）
+  etf_train: ["2005-01-01", "2019-12-31"]  # ETF 策略（C/D）的训练期，包含 2008 年危机
+  valid: ["2020-01-01", "2022-12-31"]
+  test: ["2023-01-01", "2026-06-30"]
+  llm_clean: ["2026-07-01", null]     # 大模型训练截止之后，新闻信号唯一干净的样本外区间
+
+universe:
+  index: sp500
+  min_price: 5.0                # 原始收盘价下限（美元）
+  min_dollar_volume: 20000000   # 20 日平均成交额下限（美元）
+
+# 策略 C / D 使用的 ETF 与市场指标
+etfs:
+  equity: [SPY, QQQ, IWM, DIA, EFA, EEM]
+  bonds: [TLT, IEF, SHY, LQD, HYG, TIP]
+  commodities: [GLD, SLV, USO, DBC]
+  currency: [UUP]
+  sectors: [XLK, XLF, XLE, XLV, XLI, XLY, XLP, XLU, XLB, XLRE, XLC, SMH, ITA, KRE, XBI]
+  inverse: [SH, PSQ, DOG, RWM]
+  volatility_indices: ["^VIX", "^VIX3M", "^VIX9D"]
+
+# FRED 宏观序列；lag_days = 从观测日期到"可以使用"的保守滞后（天），避免用到当时还没公布的数据。
+# 局限：FRED 公开 CSV 只给最新修订值，修订型序列（UNRATE/CPI/ICSA/NFCI）仍有轻微前视；
+#       特殊延迟（如 2013、2025 年政府停摆）固定滞后覆盖不了。
+#       在模型使用宏观特征前（P3/P5），改用 ALFRED 历史版本数据 + 真实发布日历。
+macro:
+  DGS10: {lag_days: 1, desc: "10 年期美债收益率"}
+  DGS2: {lag_days: 1, desc: "2 年期美债收益率"}
+  DGS3MO: {lag_days: 1, desc: "3 个月美债收益率"}
+  T10Y2Y: {lag_days: 1, desc: "10Y-2Y 期限利差"}
+  T10Y3M: {lag_days: 1, desc: "10Y-3M 期限利差"}
+  DFF: {lag_days: 1, desc: "联邦基金有效利率"}
+  T10YIE: {lag_days: 1, desc: "10 年盈亏平衡通胀率"}
+  DTWEXBGS: {lag_days: 10, desc: "美元广义指数（美联储 H.10 每周一发布上周数据）"}
+  DCOILWTICO: {lag_days: 10, desc: "WTI 原油现货价（EIA 每周发布）"}
+  ICSA: {lag_days: 7, desc: "首次申请失业救济人数（周度，周四发布截至上周六的数据）"}
+  UNRATE: {lag_days: 40, desc: "失业率（月度，通常次月第一个周五发布）"}
+  CPIAUCSL: {lag_days: 50, desc: "CPI（月度，约次月中旬发布）"}
+  NFCI: {lag_days: 7, desc: "芝加哥联储金融状况指数（周度，周三发布截至上周五的数据）"}
+
+costs:
+  commission_per_share: 0.0      # Alpaca 美股零佣金
+  slippage_bps: 5                # 单边点差+滑点（基点）
+  borrow_fee_annual_easy: 0.003  # 容易借券股票年化融券费
+  borrow_fee_annual_hard: 0.05   # 难借券（默认不交易）
+  sec_fee_rate: 0.0000278        # SEC 卖出规费（按成交额）
+  max_participation: 0.01        # 单笔不超过当日成交额 1%
+
+risk:
+  target_annual_vol: 0.15
+  max_drawdown_target: 0.10
+  max_drawdown_hard: 0.15
+  max_single_stock: 0.03
+  max_single_etf: 0.15
+  max_sector_net: 0.15
+  max_gross_leverage: 2.0
+  net_exposure_range: [-0.5, 0.5]
+  daily_loss_halt: 0.02
+  drawdown_halve: 0.08
+  drawdown_stop: 0.12
+
+# 按策略覆盖 risk 段（runner 用 --strategy 名称查找；没列出的字段沿用 risk 段）。
+# core_hedge 是以 SPY 为底仓的多头组合，原 risk 段为市场中性设计（单只 ETF 15%、净敞口 ±50%）会把底仓裁掉。
+risk_profiles:
+  core_hedge:
+    max_single_etf: 1.2          # 历史最大 SPY 1.14
+    max_gross_leverage: 1.8      # 历史平均 1.62；Alpaca 隔夜保证金 2 倍，留余量
+    net_exposure_range: [-0.3, 1.4]
+    daily_loss_halt: 0.05        # 底仓随大盘波动，2% 太容易触发（触发会当天清仓）
+    drawdown_halve: 0.15
+    drawdown_stop: 0.30          # 回测 2006–19 最大回撤 26%
+    max_order_notional_frac: 0.70  # 首次建仓 SPY 约 60%、UUP 约 50% NAV，需一次下单
+  # 隔夜 3× 策略（quant/research/relaxed_a_prereg.md，2026-12-14 起替换 core_hedge）。研究里没有任何熔断，
+  # 这里的阈值放在已检验的风险之外，只防程序错误和极端事故：留出期最大回撤 −41%、开发期 −47%，采用标准 (c) 的防爆仓线 −70%。
+  overnight_b3:
+    max_single_etf: 0.45         # 每条腿 = 股票部分 80% × 50% = 净值 40%
+    max_gross_leverage: 1.0      # 3× ETF 市值合计不超过净值
+    net_exposure_range: [0.0, 1.0]
+    daily_loss_halt: 0.20        # 80% 仓位 × 3 倍杠杆，隔夜跳空亏 8% 以上也属正常范围
+    drawdown_halve: 0.60
+    drawdown_stop: 0.65
+    max_order_notional_frac: 0.45
+
+# 实盘/模拟盘执行层参数（P8）。风控阈值在上面的 risk 段，这里只放下单相关的工程参数。
+live:
+  min_trade_weight: 0.002        # 调仓变化小于 0.2% NAV 不下单（全部平仓除外）
+  min_trade_notional: 1.0        # 单笔最小金额（美元）
+  limit_band: 0.003              # 限价 = 最新价 ±0.3%
+  max_price_deviation: 0.03      # 限价偏离最新价超过 3% 拒单
+  max_order_notional_frac: 0.20  # 单笔开仓/加仓金额上限（占 NAV）；减仓/平仓不受限
+  buying_power_buffer: 0.95      # 开仓总金额不超过购买力的 95%
+  fractional_longs: false        # true = 可碎股的多头允许碎股（仅常规时段）；空头永远整股
+  stale_order_minutes: 30        # 挂单超过这个时间未成交视为"卡住"
+  data_max_lag_days: 3           # 本地行情最新日期落后最近交易日超过 N 个交易日 → 只平仓不开仓
+  flip_fill_timeout_sec: 30      # 多空翻转：等平仓腿成交的最长时间，超时则开仓腿留到下次
+  crypto_sleeve: 0.20           # 加密趋势仓位占账户净值（2026-11-21 定 20%：按"加密约贡献组合 1/3 风险"的原则，加密趋势波动约 27%、股票组合约 13%）；股票组合相应 ×0.80
+  crypto_min_trade_usd: 10.0

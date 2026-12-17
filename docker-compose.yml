@@ -1,0 +1,29 @@
+# 云端部署：docker compose up -d --build
+# 默认 LIVE_MODE=dry-run（只生成订单不提交）；确认无误后改成 paper 再 up -d。
+services:
+  scheduler:
+    build: .
+    image: quant-live:latest
+    container_name: quant-scheduler
+    env_file: .env                 # ALPACA_API_KEY / ALPACA_SECRET_KEY / ALPACA_PAPER=true（不要提交 .env）
+    environment:
+      DATA_DIR: /app/data
+      LOG_DIR: /app/logs
+      REPORT_DIR: /app/reports
+      LIVE_MODE: ${LIVE_MODE:-dry-run}
+      LIVE_STRATEGY: ${LIVE_STRATEGY:-demo}
+      TZ: America/New_York
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: "20m", max-file: "5"}
+    healthcheck:
+      # 进程活着即可；真正的业务健康检查由调度器每 5 分钟写入 logs/live/health_*.jsonl
+      test: ["CMD", "pgrep", "-f", "quant.live.scheduler"]
+      interval: 5m
+      timeout: 10s
+      retries: 3
